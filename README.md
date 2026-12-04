@@ -169,3 +169,7 @@ The repo has a gitleaks pre-commit hook with the same rules (`.gitleaks.toml`). 
 once per clone:
 
     git config core.hooksPath .githooks     # needs gitleaks installed
+
+## License
+
+MIT, for the code in this repo. DeepCool's software and the third-party tools the tasks download keep their own licenses.

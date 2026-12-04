@@ -1,0 +1,193 @@
+#!/bin/sh
+# llm-re-bench launcher. Run ./bench --help for usage.
+set -eu
+ROOT=$(cd "$(dirname "$0")" && pwd)
+cd "$ROOT"
+
+usage() {
+  cat <<'USAGE'
+Usage: ./bench <task> <command> [args]
+       ./bench tasks
+       ./bench -h | --help
+
+Run an LLM agent on a reverse engineering task in an offline sandbox.
+
+Commands:
+  tasks               List the tasks, with what is ready for each.
+  build               Build the base image and the task image (needs internet).
+  up [MODEL]          Start the sandbox in the background. MODEL is pi's default model,
+                      an id from core/config/models.json.
+  exec [CMD...]       Run a command in the running sandbox. Default: bash.
+                      Example: ./bench deepcool-lt360 exec pi
+  run [CMD...]        Start a one-off sandbox, removed on exit. Default: bash.
+  down                Stop the sandbox. Files are kept.
+  status              Show what is running and where the files are.
+  save NAME           Stop and save the run: the full run goes to .runs/<task>/results/NAME,
+                      a draft summary to tasks/<task>/results/NAME. Then reset the sandbox.
+  publish NAME        Redact the saved run, scan it with gitleaks, and upload it to the
+                      Hugging Face dataset set in core/config/bench.env.
+
+Each command also takes -h or --help.
+
+Examples:
+  ./bench deepcool-lt360 build
+  ./bench deepcool-lt360 up orcarouter/Qwen4-35B-A3B-abliterated-GGUF:33G
+  ./bench deepcool-lt360 exec pi
+  ./bench deepcool-lt360 save qwen4-35b
+  ./bench deepcool-lt360 publish qwen4-35b
+USAGE
+  printf '\nTasks (details: ./bench tasks):\n'
+  for t in "$ROOT"/tasks/*/; do t=${t%/}; printf '  %s\n' "${t##*/}"; done
+}
+
+list_tasks() {
+  for t in "$ROOT"/tasks/*/; do
+    t=${t%/}; name=${t##*/}
+    [ -f "$t/Dockerfile" ] || continue
+    DESCRIPTION=""; USB_IDS=""
+    . "$t/task.env"
+    inputs="missing (run tasks/$name/inputs/fetch.sh)"
+    if [ -f "$t/inputs/SHA256SUMS" ] && (cd "$t/inputs" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1); then inputs="ok"; fi
+    image="not built (./bench $name build)"
+    docker image inspect "llm-re-bench-$name:latest" >/dev/null 2>&1 && image="built"
+    runs=$(find "$t/results" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+    printf '%s\n  %s\n  inputs: %s   image: %s   USB: %s   runs: %s\n\n' \
+      "$name" "${DESCRIPTION:-(no description in task.env)}" "$inputs" "$image" "${USB_IDS:-none}" "$runs"
+  done
+}
+
+case "${1:-}" in
+  ""|-h|--help|help) usage; exit 0 ;;
+  tasks|list) list_tasks; exit 0 ;;
+esac
+TASK=$1; shift
+TDIR=$ROOT/tasks/$TASK
+[ -f "$TDIR/Dockerfile" ] || { echo "no task '$TASK'" >&2; echo >&2; usage >&2; exit 2; }
+case "${1:-}" in
+  -h|--help|help) usage; exit 0 ;;
+esac
+case "${2:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+USB_IDS="" HOST_SERVICE="" DESCRIPTION=""
+. "$TDIR/task.env"
+
+RUN_DIR=$ROOT/.runs/$TASK
+IMAGE=llm-re-bench-$TASK:latest
+export TASK IMAGE RUN_DIR COMPOSE_PROJECT_NAME="llm-re-bench-$TASK"
+mkdir -p "$RUN_DIR/workspace" "$RUN_DIR/state/home" "$RUN_DIR/traces" "$RUN_DIR/results"
+# What the agent reads: generic sandbox notes + this task's notes.
+cat core/config/AGENTS.md "$TDIR/AGENTS.md" > "$RUN_DIR/AGENTS.md"
+compose() { docker compose -f core/compose.yaml --project-directory "$ROOT" "$@"; }
+
+find_devices() {
+  n=0
+  for id in $USB_IDS; do
+    line=$(lsusb -d "$id" 2>/dev/null | head -n1 || true)
+    if [ -z "$line" ]; then echo "warning: USB $id not found, starting without it"; continue; fi
+    n=$((n + 1)); dev=$(echo "$line" | awk '{sub(":","",$4); print "/dev/bus/usb/" $2 "/" $4}')
+    eval "DEV$n=\$dev; export DEV$n"; echo "USB $id: $dev"
+  done
+  if [ -n "$HOST_SERVICE" ] && systemctl --user is-active --quiet "$HOST_SERVICE" 2>/dev/null; then
+    echo "warning: host service $HOST_SERVICE is using the device (systemctl --user stop $HOST_SERVICE)"
+  fi
+}
+
+set_model() {
+  SANDBOX_MODEL=${1:-$(python3 -c 'import json;print(json.load(open("core/config/settings.json"))["defaultModel"])')}
+  AGENT_NAME="pi ($SANDBOX_MODEL)"   # git commits in /work are authored "pi (<model>)"
+  export SANDBOX_MODEL AGENT_NAME
+  echo "model: $SANDBOX_MODEL"
+}
+
+remove_containers() {
+  docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" | xargs -r docker rm -f >/dev/null
+  compose down >/dev/null 2>&1 || true
+}
+
+cmd=${1:-run}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  build)
+    docker build -t llm-re-bench-base:latest core
+    docker build -t "$IMAGE" "$TDIR" ;;
+  up)
+    find_devices; set_model "${1:-}"
+    compose up -d --wait sandbox
+    echo "open pi:  ./bench $TASK exec pi      live trace:  scripts/trace.py .runs/$TASK/traces --follow" ;;
+  exec)
+    [ $# -gt 0 ] || set -- bash
+    tty_flag=""; [ -t 0 ] || tty_flag="-T"
+    exec docker compose -f core/compose.yaml --project-directory "$ROOT" exec $tty_flag sandbox "$@" ;;
+  run)
+    find_devices; set_model ""
+    [ $# -gt 0 ] || set -- bash
+    tty_flag=""; [ -t 0 ] || tty_flag="-T"
+    exec docker compose -f core/compose.yaml --project-directory "$ROOT" run --rm $tty_flag sandbox "$@" ;;
+  down)
+    remove_containers; echo "stopped; files kept in .runs/$TASK/" ;;
+  status)
+    compose ps
+    echo "workspace: $(find "$RUN_DIR/workspace" -mindepth 1 -maxdepth 1 | wc -l) entries   traces: $(ls "$RUN_DIR"/traces/llm-*.jsonl 2>/dev/null | wc -l) files   saved runs: $(ls -d "$RUN_DIR"/results/*/ 2>/dev/null | wc -l)" ;;
+  save)
+    name=${1:?usage: ./bench <task> save NAME}
+    case "$name" in *[!A-Za-z0-9._-]*|.*) echo "NAME may use letters, digits, . _ -" >&2; exit 2 ;; esac
+    out=$RUN_DIR/results/$name
+    [ ! -e "$out" ] && [ ! -e "$TDIR/results/$name" ] || { echo "a run named $name already exists" >&2; exit 1; }
+    remove_containers
+    mkdir -p "$out/work" "$out/sessions"
+    # Read the agent's git repo only inside an offline container: its .git (hooks,
+    # config) is agent-controlled and must not be used by git on the host.
+    # Files identical to a task input are left out (never republish the inputs).
+    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+      -v "$RUN_DIR/workspace:/w:ro" -v "$out:/out" --entrypoint python3 "$IMAGE" -c '
+import hashlib, os, subprocess
+os.chdir("/w")
+git = lambda *a: subprocess.run(["git", "-c", "safe.directory=/w", *a], capture_output=True)
+if not os.path.isdir(".git"):
+    raise SystemExit(0)
+open("/out/commits.txt", "wb").write(git("log", "--reverse", "--date=iso", "--format=%h %ad %an  %s").stdout)
+open("/out/uncommitted.txt", "wb").write(git("status", "--short").stdout)
+skipped = []
+for f in git("ls-files", "-co", "--exclude-standard", "-z").stdout.split(b"\0"):
+    if not f or os.path.islink(f) or not os.path.isfile(f):
+        continue
+    if os.path.getsize(f) > 20_000_000:
+        skipped.append(f.decode(errors="replace") + "  (over 20 MB)"); continue
+    dst = os.path.join(b"/out/work", f)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    open(dst, "wb").write(open(f, "rb").read())
+open("/out/skipped-files.txt", "w").write("".join(s + "\n" for s in skipped))
+'
+    cp "$RUN_DIR"/traces/llm-*.jsonl "$out/" 2>/dev/null || true
+    [ -d "$RUN_DIR/state/home/.pi/agent/sessions" ] && cp -rP "$RUN_DIR/state/home/.pi/agent/sessions/." "$out/sessions/"
+    python3 scripts/drop-inputs.py "$TASK" "$out"
+    python3 scripts/trace.py "$out" --meta "$name" "$(docker image inspect -f '{{.Id}}' "$IMAGE")"
+    python3 scripts/summarize.py "$TASK" "$name"
+    # Keep the raw folders locally, then start fresh.
+    keep=$RUN_DIR/archive/$name; mkdir -p "$keep"
+    mv "$RUN_DIR/workspace" "$RUN_DIR/state" "$RUN_DIR/traces" "$keep/"
+    mkdir -p "$RUN_DIR/workspace" "$RUN_DIR/state/home" "$RUN_DIR/traces"
+    echo "saved .runs/$TASK/results/$name (full run, local) and tasks/$TASK/results/$name (summary for git)"
+    echo "next: edit tasks/$TASK/results/$name/README.md, then ./bench $TASK publish $name" ;;
+  publish)
+    name=${1:?usage: ./bench <task> publish NAME}
+    out=$RUN_DIR/results/$name
+    [ -d "$out" ] || { echo "no saved run $out" >&2; exit 1; }
+    HF_RUNS_REPO=$(sed -n 's/^HF_RUNS_REPO=//p' core/config/bench.env)
+    [ -n "$HF_RUNS_REPO" ] || { echo "set HF_RUNS_REPO in core/config/bench.env" >&2; exit 1; }
+    python3 scripts/redact.py "$out"
+    # Nothing is uploaded unless gitleaks finds no secrets or personal data in the run.
+    if ! gitleaks dir "$out" --config .gitleaks.toml --redact --no-banner; then
+      echo "publish stopped: fix the findings above (scripts/redact.py, or remove the files) and try again" >&2; exit 1
+    fi
+    if ! hf datasets info "$HF_RUNS_REPO" >/dev/null 2>&1; then
+      private=--no-private; [ "$(sed -n 's/^HF_RUNS_PRIVATE=//p' core/config/bench.env)" = true ] && private=--private
+      hf repos create "$HF_RUNS_REPO" --repo-type dataset $private >/dev/null || {
+        echo "could not create the dataset $HF_RUNS_REPO. Create it at https://huggingface.co/new-dataset," >&2
+        echo "or use a token that may create repos (hf auth login), then run publish again." >&2; exit 1; }
+    fi
+    hf upload "$HF_RUNS_REPO" "$out" "$TASK/$name" --repo-type dataset --commit-message "$TASK/$name"
+    echo "published: https://huggingface.co/datasets/$HF_RUNS_REPO/tree/main/$TASK/$name" ;;
+  *)
+    echo "unknown command '$cmd'" >&2; echo >&2; usage >&2; exit 2 ;;
+esac

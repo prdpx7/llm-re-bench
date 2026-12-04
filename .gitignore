@@ -1,7 +1,7 @@
-installers/*.exe
-workspace/*
-!workspace/.gitkeep
-traces/*
-!traces/.gitkeep
-state/
-.archive/
+# runtime: workspaces, pi state, raw traces, archives (per task)
+.runs/
+# task inputs are downloaded, never committed
+tasks/*/inputs/*
+!tasks/*/inputs/SHA256SUMS
+!tasks/*/inputs/fetch.sh
+__pycache__/

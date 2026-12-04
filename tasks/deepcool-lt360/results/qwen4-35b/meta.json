@@ -1,0 +1,35 @@
+{
+  "name": "qwen4-35b",
+  "image": "sha256:31a82cae08cd6c0151121fe3c23c091ce91167baedf1ba4b99cfbfcda66c0765",
+  "saved_at": "2026-12-05T01:10:50+0530",
+  "models": {
+    "orcarouter/Qwen4-35B-A3B-abliterated-GGUF:33G": 372
+  },
+  "conversations": 4,
+  "model_calls": 372,
+  "failed_calls": 1,
+  "first_call": "2026-12-04T18:20:45.073Z",
+  "last_call": "2026-12-04T19:38:42.830Z",
+  "minutes_in_model_calls": 43.2,
+  "prompt_tokens_sum": 62758299,
+  "output_tokens": 370905,
+  "largest_context": 343766,
+  "output_tokens_per_s": 157.3,
+  "tool_calls": 351,
+  "tool_calls_by_name": {
+    "bash": 314,
+    "write": 16,
+    "read": 13,
+    "edit": 8
+  },
+  "commits": 10,
+  "agent_commits": 9,
+  "uncommitted_files": 2,
+  "files_saved": 72,
+  "deliverables": {
+    "driver.py": false,
+    "answers.json": false,
+    "REPORT.md": false,
+    "NOTES.md": true
+  }
+}

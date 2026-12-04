@@ -1,0 +1,9 @@
+#!/bin/sh
+# Block commits that add secrets or personal data (see .gitleaks.toml).
+# Enable once per clone:  git config core.hooksPath .githooks
+set -eu
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed (https://github.com/gitleaks/gitleaks). Install it or commit with --no-verify." >&2
+  exit 1
+fi
+exec gitleaks git --pre-commit --staged --redact --no-banner --config "$(git rev-parse --show-toplevel)/.gitleaks.toml"

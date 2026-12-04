@@ -21,8 +21,8 @@ for f in AGENTS.md models.json; do ln -sfn "/etc/sandbox/$f" "$HOME/.pi/agent/$f
 [ -f "$HOME/.cargo/config.toml" ] || cp /opt/rust/cargo/config.toml "$HOME/.cargo/config.toml"
 
 if [ ! -d /work/.git ]; then
-  git -C /work init -q -b main
-  printf '%s\n' '# Unpacked installer and other large inputs: keep out of git.' \
+  git -C /work init -q -b master
+  printf '%s\n' '# Task inputs, files extracted from them and other large binaries: keep out of git.' \
     'extracted/' '*.exe' '*.7z' 'node_modules/' 'target/' '__pycache__/' \
     > /work/.gitignore
   git -C /work add .gitignore

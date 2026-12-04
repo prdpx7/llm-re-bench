@@ -1,0 +1,5 @@
+{
+  "defaultProvider": "llama",
+  "defaultModel": "orcarouter/Inkling-2-Mini-abliterated-GGUF:16G",
+  "enableInstallTelemetry": false
+}

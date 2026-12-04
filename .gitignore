@@ -1,0 +1,7 @@
+installers/*.exe
+workspace/*
+!workspace/.gitkeep
+traces/*
+!traces/.gitkeep
+state/
+.archive/

@@ -1,0 +1,15 @@
+{
+  "providers": {
+    "llama": {
+      "baseUrl": "http://127.0.0.1:9931/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "compat": { "supportsDeveloperRole": false },
+      "models": [
+        { "id": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF:33G", "contextWindow": 362240 },
+        { "id": "orcarouter/Inkling-2-Mini-abliterated-GGUF:16G", "contextWindow": 441344 },
+        { "id": "orcarouter/Inkling-2-Mini-abliterated-GGUF:12G", "contextWindow": 240000 }
+      ]
+    }
+  }
+}

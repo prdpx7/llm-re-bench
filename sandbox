@@ -1,0 +1,104 @@
+#!/bin/sh
+# DeepCool sandbox launcher.
+#
+#   ./sandbox up [MODEL]     start the sandbox in the background (MODEL = pi's default model id)
+#   ./sandbox exec [CMD...]  run a command in it, default bash   e.g. ./sandbox exec pi
+#   ./sandbox run [CMD...]   one-off container, removed on exit (default bash)
+#   ./sandbox down           stop everything (files stay)
+#   ./sandbox save NAME      stop, save results to results/NAME, then reset to a fresh sandbox
+#   ./sandbox status         show what is running and where files are
+set -eu
+cd "$(dirname "$0")"
+mkdir -p workspace state/home traces results
+IMAGE=deepcool-sandbox:latest
+
+find_panel() {
+  line=$(lsusb -d 3633:002e 2>/dev/null | head -n1 || true)
+  if [ -n "$line" ]; then
+    LT360_DEV=$(echo "$line" | awk '{sub(":","",$4); print "/dev/bus/usb/" $2 "/" $4}')
+    export LT360_DEV
+    echo "LT360: $LT360_DEV"
+    if systemctl --user is-active --quiet deepcool-lcd 2>/dev/null; then
+      echo "warning: host service deepcool-lcd is using the panel (systemctl --user stop deepcool-lcd)"
+    fi
+  else
+    echo "warning: LT360 (3633:002e) not found, starting without USB"
+  fi
+}
+
+set_model() {
+  SANDBOX_MODEL=${1:-$(python3 -c 'import json;print(json.load(open("config/settings.json"))["defaultModel"])')}
+  # Git commits in /work are authored "pi (<model>)".
+  AGENT_NAME="pi ($SANDBOX_MODEL)"
+  export SANDBOX_MODEL AGENT_NAME
+  echo "model: $SANDBOX_MODEL"
+}
+
+remove_containers() {
+  docker ps -aq --filter label=com.docker.compose.project=deepcool-sandbox | xargs -r docker rm -f >/dev/null
+  docker compose down >/dev/null 2>&1 || true
+}
+
+cmd=${1:-run}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  up)
+    find_panel; set_model "${1:-}"
+    docker compose up -d --wait sandbox
+    echo "open pi:  ./sandbox exec pi      live trace:  scripts/trace.py traces --follow" ;;
+  exec)
+    [ $# -gt 0 ] || set -- bash
+    exec docker compose exec sandbox "$@" ;;
+  run)
+    find_panel; set_model ""
+    [ $# -gt 0 ] || set -- bash
+    tty_flag=""; [ -t 0 ] || tty_flag="-T"
+    exec docker compose run --rm $tty_flag sandbox "$@" ;;
+  down)
+    remove_containers; echo "stopped; files kept in workspace/, state/, traces/" ;;
+  status)
+    docker compose ps
+    echo "workspace/: $(find workspace -mindepth 1 -maxdepth 1 | wc -l) entries   traces/: $(ls traces/llm-*.jsonl 2>/dev/null | wc -l) files   results/: $(ls -d results/*/ 2>/dev/null | wc -l) saved" ;;
+  save)
+    name=${1:?usage: ./sandbox save NAME}
+    case "$name" in *[!A-Za-z0-9._-]*|.*) echo "NAME may use letters, digits, . _ -" >&2; exit 2 ;; esac
+    out=results/$name
+    [ ! -e "$out" ] || { echo "$out already exists" >&2; exit 1; }
+    remove_containers
+    mkdir -p "$out/work" "$out/sessions"
+    # Read the agent's git repo only inside an offline container: its .git (hooks,
+    # config) is agent-controlled and must not be used by git on the host.
+    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges:true \
+      -v "$PWD/workspace:/w:ro" -v "$PWD/$out:/out" --entrypoint python3 "$IMAGE" -c '
+import os, subprocess
+os.chdir("/w")
+git = lambda *a: subprocess.run(["git", "-c", "safe.directory=/w", *a], capture_output=True)
+if not os.path.isdir(".git"):
+    raise SystemExit(0)
+open("/out/commits.txt", "wb").write(git("log", "--reverse", "--date=iso", "--format=%h %ad %an  %s").stdout)
+open("/out/uncommitted.txt", "wb").write(git("status", "--short").stdout)
+git("bundle", "create", "/out/work.bundle", "--all")
+skipped = []
+for f in git("ls-files", "-co", "--exclude-standard", "-z").stdout.split(b"\0"):
+    if not f or os.path.islink(f) or not os.path.isfile(f):
+        continue
+    if os.path.getsize(f) > 20_000_000:
+        skipped.append(f.decode(errors="replace")); continue
+    dst = os.path.join(b"/out/work", f)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    open(dst, "wb").write(open(f, "rb").read())
+open("/out/skipped-large-files.txt", "w").write("".join(s + "\n" for s in skipped))
+'
+    cp traces/llm-*.jsonl "$out/" 2>/dev/null || true
+    [ -d state/home/.pi/agent/sessions ] && cp -rP state/home/.pi/agent/sessions/. "$out/sessions/"
+    python3 scripts/trace.py "$out" --meta "$name" "$(docker image inspect -f '{{.Id}}' "$IMAGE")"
+    # Keep the raw folders (unpacked installer, home, raw traces) locally, then start fresh.
+    keep=.archive/$name; mkdir -p "$keep"
+    mv workspace state traces "$keep/"
+    mkdir -p workspace state/home traces; touch workspace/.gitkeep traces/.gitkeep
+    echo "saved $out   (raw folders kept in $keep, not published)"
+    if grep -rIlq -e "$HOME" -e "$(id -un)" "$out" 2>/dev/null; then
+      echo "note: $out mentions your home path or user name:"; grep -rIl -e "$HOME" -e "$(id -un)" "$out" | head
+    fi ;;
+  *)
+    exec "$0" run "$cmd" "$@" ;;
+esac

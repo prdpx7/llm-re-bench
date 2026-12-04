@@ -1,0 +1,7 @@
+.git
+workspace
+traces
+state/
+results
+.archive
+scripts

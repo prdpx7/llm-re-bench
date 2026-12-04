@@ -1,0 +1,68 @@
+name: deepcool-sandbox
+
+x-llm-ports: &llm_ports ${LLM_PORTS:-9931}
+
+services:
+  sandbox:
+    build: .
+    image: deepcool-sandbox:latest
+    hostname: deepcool-sandbox
+    init: true
+    stdin_open: true
+    tty: true
+    # No network interface except the container's own loopback.
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Read-only container disk: everything worth keeping must be in a host folder.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=16g,mode=1777
+    pids_limit: 4096
+    mem_limit: 32g
+    cpus: 16
+    environment:
+      TERM: ${TERM:-xterm-256color}
+      LLM_PORTS: *llm_ports
+      # pi's default model, set by ./sandbox up MODEL
+      SANDBOX_MODEL: ${SANDBOX_MODEL:-}
+      # Commits made in /work name the agent and model.
+      GIT_AUTHOR_NAME: ${AGENT_NAME:-pi}
+      GIT_AUTHOR_EMAIL: agent@sandbox.invalid
+      GIT_COMMITTER_NAME: ${AGENT_NAME:-pi}
+      GIT_COMMITTER_EMAIL: agent@sandbox.invalid
+    # Only the LT360 VISION node. ./sandbox sets LT360_DEV.
+    devices:
+      - ${LT360_DEV:-/dev/null}:${LT360_DEV:-/dev/lt360-absent}
+    volumes:
+      - ./workspace:/work
+      - ./state/home:/home/node
+      # Mounted outside the home folder; the entrypoint links them into ~/.pi/agent.
+      - ./config/AGENTS.md:/etc/sandbox/AGENTS.md:ro
+      - ./config/models.json:/etc/sandbox/models.json:ro
+      - llm-sock:/bridge:ro
+    depends_on:
+      llm-bridge:
+        condition: service_healthy
+
+  llm-bridge:
+    image: deepcool-sandbox:latest
+    network_mode: host
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: [node, /usr/local/lib/llm-bridge.js]
+    environment:
+      LLM_PORTS: *llm_ports
+    volumes:
+      - llm-sock:/bridge
+      # Model call trace. Host only; the sandbox never sees this folder.
+      - ${TRACE_DIR:-./traces}:/trace
+    healthcheck:
+      test: ["CMD-SHELL", "for p in $$LLM_PORTS; do test -S /bridge/$$p.sock || exit 1; done"]
+      interval: 2s
+      retries: 10
+
+volumes:
+  llm-sock:

@@ -1,0 +1,14 @@
+# Crates vendored into the image for offline use (/opt/rust/vendor).
+# Use them from any project: cargo picks them up through /opt/rust/cargo/config.toml.
+[package]
+name = "offline-crates"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rusb = "=0.9.4"
+libusb1-sys = "0.7"
+neon = "=1.0.0"
